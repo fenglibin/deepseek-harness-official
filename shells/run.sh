@@ -24,4 +24,25 @@
 # into an unbounded stall that leaves neither. Capture a snapshot deliberately
 # (from a live inspector session, or with a small heap in a reproduction).
 cd ..
+
+# 证书参数：默认不带证书启动。需要把本地会话投影到远程 DSH 时，加 `--with-remote-ca`
+# 设置 NODE_EXTRA_CA_CERTS，让本地 bridge 信任远程 proxy 的自签 wss 证书（证书文件在
+# ~/.dsh-official/certs-remote-ca.pem）；否则 bridge 的 TLS 握手会失败，远程端显示「本地未连接」。
+WITH_REMOTE_CA=0
+for arg in "$@"; do
+  case "$arg" in
+    --with-remote-ca) WITH_REMOTE_CA=1 ;;
+    *) echo "未知参数: $arg（仅支持 --with-remote-ca）" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$WITH_REMOTE_CA" -eq 1 ]; then
+  CA_FILE="$HOME/.dsh-official/certs-remote-ca.pem"
+  if [ ! -f "$CA_FILE" ]; then
+    echo "找不到 CA 文件: $CA_FILE" >&2
+    exit 1
+  fi
+  export NODE_EXTRA_CA_CERTS="$CA_FILE"
+fi
+
 DSH_HOME="$HOME/.dsh-official" NODE_OPTIONS="--max-old-space-size=12288" pnpm run dsh --profile web --port 13080

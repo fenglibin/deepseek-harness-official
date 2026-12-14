@@ -21,6 +21,13 @@
 #   4b) 宿主符号形态契约检查（插件仓库的 scripts/verify-host-contract.mjs）：
 #       版本对齐只保证版本号对得上；宿主还可能改了**形状**却一声不吭（预设形参 / 包导出
 #       形态 / 设置入口位置），症状是"装进去的功能不生效"或"实例起不来"。这一步在构建前拦下。
+#   4c) 插件版本适配门禁（插件仓库的 scripts/verify-plugin-compatibility.mjs）：
+#       用官方自己的 evaluatePluginCompatibility 校验本仓库 packages/ 即将安装的插件与新宿主
+#       版本的 peer 兼容性；不适配就以退出码 1 中止升级（在插件安装之前），避免装完重启才
+#       在日志里发现整片 `disabling profile plugin row`。只看本仓库插件，profile 里第三方
+#       插件的松散 peer 漂移不阻断（单独跑校验脚本时可用 --strict 让漂移也阻断；升级流程用
+#       --no-plugin-compat 跳过本步骤）。
+#       校验本身失败（非官方检出 / probe 输出异常）降级为警告继续，不因环境波动卡死升级。
 #   5) 插件仓库重装 + 三层验证（install-or-update.sh，可用 --no-plugins 跳过）
 #   6) 启动，并自检启动日志里没有门禁禁用 / 启动失败
 #
@@ -33,6 +40,7 @@
 #   ./upgrade.sh --no-pull              # 代码已手动更新，跳过 git pull
 #   ./upgrade.sh --no-build             # 跳过 pnpm install 与编译
 #   ./upgrade.sh --no-plugins           # 不重装插件仓库（只做宿主侧对齐）
+#   ./upgrade.sh --no-plugin-compat     # 跳过插件版本适配门禁（不推荐：失去安装前阻断）
 #   ./upgrade.sh --no-third-party       # 不迁移第三方插件的版本豁免
 #   ./upgrade.sh --no-restart           # 只升级不启动
 #   ./upgrade.sh --dry-run              # 只打印将要执行的动作
@@ -56,6 +64,7 @@ PLUGINS_REPO="$REPO/../deepseek-harness-plugins"
 DO_PULL=1
 DO_BUILD=1
 DO_PLUGINS=1
+DO_PLUGIN_COMPAT=1
 DO_THIRD_PARTY=1
 DO_RESTART=1
 DRY_RUN=0
@@ -76,6 +85,7 @@ while [ $# -gt 0 ]; do
     --no-pull) DO_PULL=0; shift ;;
     --no-build) DO_BUILD=0; shift ;;
     --no-plugins) DO_PLUGINS=0; shift ;;
+    --no-plugin-compat) DO_PLUGIN_COMPAT=0; shift ;;
     --no-third-party) DO_THIRD_PARTY=0; shift ;;
     --no-restart) DO_RESTART=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -97,6 +107,8 @@ PULL_LOG=/tmp/dsh-upgrade-pull.log
 INSTALL_LOG=/tmp/dsh-upgrade-install.log
 BUILD_LOG=/tmp/dsh-upgrade-build.log
 ALIGN_LOG=/tmp/dsh-upgrade-align.log
+CONTRACT_LOG=/tmp/dsh-upgrade-contract.log
+PLUGIN_COMPAT_LOG=/tmp/dsh-upgrade-plugin-compat.log
 PLUGINS_LOG=/tmp/dsh-upgrade-plugins.log
 RUN_LOG=/tmp/dsh-official-$PROFILE.log
 # 启动等待期的日志快照：实例持有 RUN_LOG 的写端，直接 grep 会等不到 EOF。
@@ -378,13 +390,34 @@ fi
 # 版本对齐只保证"版本号对得上"。宿主还可能把**形状**改了而不发任何告警：预设形参、包导出
 # 形态、设置入口位置（0.2.1-alpha.3 三处都改了，版本号全绿但实例起不来、客户端 bundle 全灭）。
 # 这一步在**构建之前**拦住它们，代价几秒；放到构建后，症状会变成"装进去的功能不生效"。
-CONTRACT_LOG=/tmp/dsh-upgrade-contract.log
 if [ -f "$PLUGINS_REPO/scripts/verify-host-contract.mjs" ]; then
   run_step '宿主符号形态契约检查' "$CONTRACT_LOG" \
     sh -c "cd '$PLUGINS_REPO' && node scripts/verify-host-contract.mjs --dsh '$REPO' --profile-dir '$DSH_HOME_DIR/profiles/$PROFILE'"
 else
   echo ''
   echo "── 宿主契约检查：插件仓库里没有 scripts/verify-host-contract.mjs（${PLUGINS_REPO}），跳过 ──"
+fi
+
+# ── 4c) 插件版本适配门禁（安装前阻断）─────────────────────────────────────────
+# 版本对齐（步骤 4）+ 符号形态（步骤 4b）都过了，还差一件事：本仓库 packages/ 里**即将安装**
+# 的插件 peer 是否与新宿主兼容。这一步用官方自己的门禁逻辑在装之前判定，不适配就 fail——
+# 不再等到重启后从日志里逐条找 `disabling profile plugin row`（0.2.0 / 0.3.0 两次实测的痛点）。
+# 校验入口退出码：0=通过或降级警告（继续），1=版本不适配（run_step 据此 fail 中止）。
+# `--no-plugin-compat` 显式跳过；校验脚本缺失时给警告而非静默略过（升级流程不该少这道门）。
+if [ "$DO_PLUGIN_COMPAT" = 1 ]; then
+  if [ -f "$PLUGINS_REPO/scripts/verify-plugin-compatibility.mjs" ]; then
+    # --profile 只用于提示里的命令示例；--dsh / --plugins-root 必须显式传，理由同 4b：
+    # 插件仓库以软链摆放时，校验脚本自己的默认检出会按物理路径算错（changes/0102、0114）。
+    run_step '插件版本适配门禁（安装前）' "$PLUGIN_COMPAT_LOG" \
+      sh -c "cd '$PLUGINS_REPO' && node scripts/verify-plugin-compatibility.mjs --dsh '$REPO' --plugins-root '$PLUGINS_REPO/packages' --profile '$PROFILE'"
+  else
+    echo ''
+    echo "── 插件版本适配门禁：插件仓库里没有 scripts/verify-plugin-compatibility.mjs（${PLUGINS_REPO}），跳过 ──"
+    echo '   这道门在插件安装前拦下版本不适配；缺失时本次升级少了这层保护，请确认插件仓库版本。'
+  fi
+else
+  echo ''
+  echo '── 插件版本适配门禁：按 --no-plugin-compat 跳过 ──'
 fi
 
 # ── 5) 插件仓库重装 + 三层验证 ───────────────────────────────────────────────

@@ -12,6 +12,7 @@
 # 因此重启后依然有效）：日志里 `dsh web:` 那一行就是带 token 的 URL。
 cd /home/deepseek-harness/deepseek-harness-official || exit 1
 DSH_HOME="$HOME/.dsh-official"
+DSH_PERMISSION_MODE="${DSH_PERMISSION_MODE:-danger-full-access}"
 NODE_OPTIONS="--max-old-space-size=12288"
 export DSH_HOME NODE_OPTIONS
 exec node --import tsx/esm apps/cli/src/bin.ts \

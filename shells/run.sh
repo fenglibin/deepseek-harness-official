@@ -45,4 +45,12 @@ if [ "$WITH_REMOTE_CA" -eq 1 ]; then
   export NODE_EXTRA_CA_CERTS="$CA_FILE"
 fi
 
-DSH_HOME="$HOME/.dsh-official" NODE_OPTIONS="--max-old-space-size=12288" pnpm run dsh --profile web --port 13080
+# 本机 macOS 的 sandbox-exec 无法 sandbox_apply（Operation not permitted），
+# 默认 workspace-write 会让每个新会话开局的 bash 直接 fail-closed 抛
+# SANDBOX_UNAVAILABLE。base bundle 用这个环境变量同时决定 sandbox-policy.mode
+# 与 approval.policy，故在此设部署默认；外部仍可用
+# `DSH_PERMISSION_MODE=workspace-write ./run.sh` 覆盖回受限模式。
+DSH_HOME="$HOME/.dsh-official" \
+  DSH_PERMISSION_MODE="${DSH_PERMISSION_MODE:-danger-full-access}" \
+  NODE_OPTIONS="--max-old-space-size=12288" \
+  pnpm run dsh --profile web --port 13080

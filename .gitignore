@@ -64,3 +64,4 @@ packages/typert/generator/tests/.generated-*/
 packages/typert/generator/tests/.rendered-*/
 scripts/staged-lint-probe-*
 examples
+shells/nohup.out

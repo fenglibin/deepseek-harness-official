@@ -48,6 +48,9 @@
 #   ./upgrade.sh --plugins-repo <path>  # 指定插件仓库（默认 ../deepseek-harness-plugins）
 #   ./upgrade.sh --profile <name> --dsh-home <home> --port <port>
 #
+# 环境变量：
+#   DSH_STARTUP_TIMEOUT_SECONDS  等待实例打印访问地址的秒数（默认 240）
+#
 # 每次运行都会把各步的输出落到 /tmp/dsh-upgrade-*.log，失败时给出完整日志路径。
 set -eu
 
@@ -60,6 +63,9 @@ cd "$REPO"
 DSH_HOME_DIR="${DSH_HOME:-$HOME/.dsh-official}"
 PROFILE='web'
 PORT='13080'
+# 宿主打印访问地址要等全部挂载行 settle：源码检出的 cua-macos 每次启动都会准备原生 helper
+# （实测 40~100 秒），原先 60 秒上限会把已启动的实例误判成没起来。可用环境变量覆盖。
+STARTUP_TIMEOUT_SECONDS="${DSH_STARTUP_TIMEOUT_SECONDS:-240}"
 PLUGINS_REPO="$REPO/../deepseek-harness-plugins"
 DO_PULL=1
 DO_BUILD=1
@@ -75,6 +81,11 @@ usage() {
   exit 0
 }
 fail() { echo "✗ $*" >&2; exit 1; }
+
+case "$STARTUP_TIMEOUT_SECONDS" in
+  ''|*[!0-9]*) fail "DSH_STARTUP_TIMEOUT_SECONDS 需要正整数秒数，收到：${STARTUP_TIMEOUT_SECONDS}" ;;
+esac
+[ "$STARTUP_TIMEOUT_SECONDS" -gt 0 ] || fail "DSH_STARTUP_TIMEOUT_SECONDS 需要正整数秒数，收到：${STARTUP_TIMEOUT_SECONDS}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -168,7 +179,7 @@ start_instance() {
   # 那时 `lsof` 立刻成功、脚本以为起来了，而新实例其实 `EADDRINUSE` 退出——
   # 症状是一堆 `waiting for services: webServer`，排查方向完全不对（本次实测就是这个）。
   waited=0
-  while [ "$waited" -lt 60 ]; do
+  while [ "$waited" -lt "$STARTUP_TIMEOUT_SECONDS" ]; do
     cp "$RUN_LOG" "$STARTING_LOG" 2>/dev/null || : >"$STARTING_LOG"
     if grep -qE '^dsh web: http' "$STARTING_LOG"; then break; fi
     waited=$((waited + 1))
@@ -176,7 +187,7 @@ start_instance() {
   done
   cp "$RUN_LOG" "$STARTING_LOG" 2>/dev/null || : >"$STARTING_LOG"
   if ! grep -qE '^dsh web: http' "$STARTING_LOG"; then
-    fail "实例没起来（等了 60 秒），看日志：${RUN_LOG}"
+    fail "实例没起来（等了 ${STARTUP_TIMEOUT_SECONDS} 秒），看日志：${RUN_LOG}"
   fi
   echo "✓ 已监听 ${PORT}（日志 ${RUN_LOG}）"
 }
@@ -189,7 +200,7 @@ check_startup_log() {
   # 访问地址是监听端口之后才打印的：拍早了会拿到半截日志，下面的 URL 判空又会在 `set -e`
   # 下把整个脚本悄悄终止（实测日志停在这一步、退出码 1，什么都没说）。
   local waited=0
-  while [ "$waited" -lt 30 ]; do
+  while [ "$waited" -lt "$STARTUP_TIMEOUT_SECONDS" ]; do
     cp "$RUN_LOG" "$snapshot" 2>/dev/null || : >"$snapshot"
     if grep -qE '^dsh web: http' "$snapshot"; then break; fi
     waited=$((waited + 1))
